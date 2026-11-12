@@ -6,3 +6,5 @@ names.txt
 micrograd/__pycache__
 tempCodeRunnerFile.py
 shakespeare.txt
+__pycache__
+__pycache__/*
