@@ -1,39 +1,52 @@
 import gymnasium as gym
 import time
 import torch 
+import torch.nn.functional as F
 import torch.nn as nn
 import torch.optim as optim
 from torch.distributions import Categorical
 
-device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+device = torch.device("cpu")
 
 env = gym.make("CartPole-v1")
 
-model = nn.Sequential(
-    nn.Linear(4, 32),
-    nn.ReLU(),
-    nn.Linear(32, 2),
-    nn.Softmax(dim=-1)
-).to(device)
+class ActorCritic(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.fc_1 = nn.Linear(4,64)
+        self.actor = nn.Linear(64,2)
+        self.critic = nn.Linear(64,1) 
 
+    def forward(self, x):
+        h = F.relu(self.fc_1(x))
+        probs = F.softmax(self.actor(h), dim=-1)
+        value = self.critic(h)
+        return probs, value
+
+
+model = ActorCritic().to(device)   
 optimizer = optim.Adam(model.parameters(), lr = 0.003)
 GAMMA = 0.99 
 
-for episode in range(400):
+recent_scores = []
+
+for episode in range(1, 1001):
     state, info = env.reset()
 
     log_probs = []
+    values = []
     rewards= []
 
     while True:
         state_t = torch.tensor(state, dtype=torch.float32).to(device)
 
-        probs = model(state_t)
+        probs, value = model(state_t)
 
         dist = Categorical(probs)
         action = dist.sample()
 
         log_probs.append(dist.log_prob(action))
+        values.append(value.squeeze())
 
         state, reward, terminated, truncated, info = env.step(action.item())
         rewards.append(reward)
@@ -49,43 +62,41 @@ for episode in range(400):
         returns.insert(0, G)
 
     returns = torch.tensor(returns, dtype=torch.float32).to(device)
+    log_probs = torch.stack(log_probs)
+    values = torch.stack(values)
 
-    returns = (returns - returns.mean()) / (returns.std() + 1e-8) # normalization
+    advantages = returns - values.detach()
 
-    loss = 0
-    for log_prob, G_t in zip(log_probs, returns):
-        loss += -log_prob * G_t
+    actor_loss = -(log_probs * advantages).mean()
 
-    loss = loss / len(rewards)
+    critic_loss = F.mse_loss(values, returns)
+
+    loss = actor_loss + 0.5 * critic_loss
 
     optimizer.zero_grad()
     loss.backward()
     optimizer.step()
 
+    recent_scores.append(len(rewards))
     if episode % 25 == 0:
-        print(f"Episode {episode:3d} | Stick stayed up for: {len(rewards):3d} steps")
+        avg_score = sum(recent_scores[-25:]) / 25
+        print(f"Episode {episode:3d} | Last Ep: {len(rewards):3d} | Avg of last 25: {avg_score:.1f}")
 
 env.close()
 
-# --- LIVE EVALUATION: Watch the trained agent play 3 games! ---
-print("\nTraining finished! Opening live window...")
 eval_env = gym.make("CartPole-v1", render_mode="human")
-model.eval() # Set network to evaluation mode
+model.eval()
 
 for game in range(1, 4):
     state, info = eval_env.reset()
     total_steps = 0
 
     while True:
-        # 1. No gradients needed for live inference
         with torch.no_grad():
             state_t = torch.tensor(state, dtype=torch.float32, device=device)
-            probs = model(state_t)
-            
-            # 2. Greedy action: pick the button with the highest probability (no coin flip!)
+            probs, _ = model(state_t) 
             action = torch.argmax(probs).item()
 
-        # 3. Step the visual environment (Gymnasium automatically locks this to 50 FPS)
         state, reward, terminated, truncated, info = eval_env.step(action)
         total_steps += 1
 
