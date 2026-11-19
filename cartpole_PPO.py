@@ -44,7 +44,7 @@ LIM = 0.2
 
 recent_scores = []
 
-for episode in range(1, 1001):
+for episode in range(1, 501):
     state, info = env.reset()
 
     saved_states = []
